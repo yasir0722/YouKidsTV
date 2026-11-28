@@ -1,8 +1,11 @@
 package com.example.youkids
 
 import android.content.Context
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.SystemClock
+import androidx.core.content.pm.PackageInfoCompat
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -146,9 +149,8 @@ class AppUpdateRepository(private val context: Context) {
             if (responseCode !in 200..299) {
                 throw IOException("APK download failed ($responseCode).")
             }
-            if (connection.contentLengthLong >= 0 &&
-                connection.contentLengthLong != release.fileSize
-            ) {
+            val contentLength = connection.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
+            if (contentLength >= 0 && contentLength != release.fileSize) {
                 throw IOException("The downloaded APK size does not match Afterlight.")
             }
 
@@ -193,25 +195,40 @@ class AppUpdateRepository(private val context: Context) {
     }
 
     private fun verifyPackage(apkFile: File, release: AppReleaseInfo) {
-        val archive = context.packageManager.getPackageArchiveInfo(
-            apkFile.absolutePath,
-            PackageManager.PackageInfoFlags.of(0),
-        ) ?: throw IOException("The downloaded file is not a valid Android package.")
+        val packageManager = context.packageManager
+        val archive = archivePackageInfo(packageManager, apkFile.absolutePath)
+            ?: throw IOException("The downloaded file is not a valid Android package.")
 
         if (archive.packageName != BuildConfig.APPLICATION_ID ||
-            archive.longVersionCode != release.versionCode ||
+            PackageInfoCompat.getLongVersionCode(archive) != release.versionCode ||
             archive.versionName != release.versionName
         ) {
             throw IOException("The APK package or version does not match Afterlight.")
         }
 
-        val installedVersionCode = context.packageManager
-            .getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
-            .longVersionCode
+        val installedVersionCode = PackageInfoCompat.getLongVersionCode(
+            installedPackageInfo(packageManager, context.packageName),
+        )
         if (release.versionCode <= installedVersionCode) {
             throw IOException("This YouKids version is already installed.")
         }
     }
+
+    private fun archivePackageInfo(packageManager: PackageManager, path: String): PackageInfo? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageArchiveInfo(path, 0)
+        }
+
+    private fun installedPackageInfo(packageManager: PackageManager, packageName: String): PackageInfo =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0)
+        }
 
     private fun trustedConnection(url: URL): HttpURLConnection {
         val apiUrl = try {

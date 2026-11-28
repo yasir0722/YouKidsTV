@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
@@ -88,7 +89,7 @@ class AppUpdateActivity : FragmentActivity() {
         screenTimerOverlay.onResume()
         val apk = downloadedApk
         if (awaitingInstallPermission &&
-            packageManager.canRequestPackageInstalls() &&
+            canInstallPackages() &&
             apk?.isFile == true
         ) {
             awaitingInstallPermission = false
@@ -376,7 +377,7 @@ class AppUpdateActivity : FragmentActivity() {
         }
 
     private fun installDownloadedApk(apk: File) {
-        if (!packageManager.canRequestPackageInstalls()) {
+        if (!canInstallPackages()) {
             awaitingInstallPermission = true
             statusText.setText(R.string.app_update_install_permission)
             try {
@@ -410,6 +411,12 @@ class AppUpdateActivity : FragmentActivity() {
             Toast.makeText(this, R.string.app_update_installer_unavailable, Toast.LENGTH_LONG).show()
         }
     }
+
+    // Android 8.0+ grants unknown-source installs per app; older versions use the
+    // system-wide setting, which the package installer itself prompts for.
+    private fun canInstallPackages(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            packageManager.canRequestPackageInstalls()
 
     private fun setBusy(busy: Boolean) {
         progressBar.visibility = if (busy) View.VISIBLE else View.GONE
