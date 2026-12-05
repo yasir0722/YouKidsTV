@@ -25,7 +25,6 @@ import androidx.leanback.widget.Presenter
 import androidx.leanback.widget.Row
 import androidx.leanback.widget.RowPresenter
 import androidx.core.content.ContextCompat
-import androidx.activity.OnBackPressedCallback
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.View
@@ -61,8 +60,14 @@ class MainFragment : BrowseSupportFragment() {
     private var mBackgroundTimer: Timer? = null
     private var mBackgroundUri: String? = null
     private var catalogueMovies: List<Movie> = emptyList()
-    private var selectedTag: String? = null
-    private var tagBackCallback: OnBackPressedCallback? = null
+    /** Tag whose videos fill the grid under the tag row; null shows the default videos. */
+    private var previewTag: String? = null
+    private var homeRowsAdapter: ArrayObjectAdapter? = null
+    private var pendingPreviewTag: VideoTag? = null
+    private val previewTagTask = Runnable {
+        pendingPreviewTag?.let(::previewVideosForTag)
+        pendingPreviewTag = null
+    }
     private var selectedMovieId: Long? = null
     private var selectedVideoTagName: String? = null
     private var selectedSettingsCard = false
@@ -91,6 +96,7 @@ class MainFragment : BrowseSupportFragment() {
     override fun onDestroy() {
         homeForeground = false
         mHandler.removeCallbacks(homeMaintenanceTask)
+        mHandler.removeCallbacks(previewTagTask)
         updateDialog?.dismiss()
         updateDialog = null
         super.onDestroy()
@@ -183,16 +189,7 @@ class MainFragment : BrowseSupportFragment() {
             return
         }
 
-        val activeTag = selectedTag
-        if (activeTag != null &&
-            MovieList.videosForTag(randomizedMovies, activeTag).isNotEmpty()
-        ) {
-            showTagVideos(activeTag, focusToRestore)
-        } else {
-            selectedTag = null
-            tagBackCallback?.isEnabled = false
-            showHomeRows(randomizedMovies, focusToRestore)
-        }
+        showHomeRows(randomizedMovies, focusToRestore)
     }
 
     private fun publishHomeScreenChannel(movies: List<Movie>) {
@@ -401,8 +398,6 @@ class MainFragment : BrowseSupportFragment() {
         movies: List<Movie>,
         focusToRestore: CatalogueFocus? = null,
     ) {
-        selectedTag = null
-        tagBackCallback?.isEnabled = false
         val presenterSelector = ClassPresenterSelector().apply {
             addClassPresenter(ListRow::class.java, ListRowPresenter())
             addClassPresenter(YouTubeGridRow::class.java, YouTubeGridRowPresenter())
@@ -413,87 +408,94 @@ class MainFragment : BrowseSupportFragment() {
         if (tags.isEmpty()) {
             tagAdapter.add(VideoTag(getString(R.string.no_video_tags), 0))
         } else {
+            tagAdapter.add(VideoTag(getString(R.string.all_videos_tag), movies.size, showsAll = true))
             tags.forEach(tagAdapter::add)
         }
-        rowsAdapter.add(ListRow(HeaderItem(0, getString(R.string.videos_row)), tagAdapter))
+        rowsAdapter.add(ListRow(HeaderItem(TAG_ROW_ID, getString(R.string.videos_row)), tagAdapter))
+
+        // Keep the previewed tag across catalogue refreshes while it still has videos.
+        if (previewTag?.let { MovieList.videosForTag(movies, it).isEmpty() } == true) {
+            previewTag = null
+        }
+        rowsAdapter.add(videoGridRow(movies, previewTag))
 
         val youtubeMovies = movies.filter(::isYouTubeVideo)
-        if (youtubeMovies.isNotEmpty()) {
-            rowsAdapter.add(
-                YouTubeGridRow(
-                    HeaderItem(1, getString(R.string.youtube_row)),
-                    youtubeMovies,
-                ),
-            )
-        }
-
         val otherMovies = movies.filterNot(::isYouTubeVideo)
-        if (otherMovies.isNotEmpty()) {
-            addMovieRow(
-                rowsAdapter,
-                if (youtubeMovies.isNotEmpty()) 2 else 1,
-                getString(R.string.other_videos_row),
-                otherMovies,
-            )
+        // Without YouTube videos the grid already shows every video, so skip the duplicate row.
+        if (youtubeMovies.isNotEmpty() && otherMovies.isNotEmpty()) {
+            addMovieRow(rowsAdapter, OTHER_ROW_ID, getString(R.string.other_videos_row), otherMovies)
         }
         addAppSettingsRow(rowsAdapter)
+        homeRowsAdapter = rowsAdapter
         adapter = rowsAdapter
-        if (focusToRestore != null) {
-            restoreHomeFocus(movies, focusToRestore)
-        } else if (youtubeMovies.isNotEmpty()) {
-            restoreGridFocus(1, 0)
-        }
+        restoreHomeFocus(movies, tags, otherMovies, focusToRestore)
     }
 
-    private fun showTagVideos(
-        tag: String,
-        focusToRestore: CatalogueFocus? = null,
-    ) {
-        val taggedMovies = MovieList.videosForTag(catalogueMovies, tag)
-        if (taggedMovies.isEmpty()) return
-
-        selectedTag = tag
-        tagBackCallback?.isEnabled = true
-        val rowsAdapter = ArrayObjectAdapter(ListRowPresenter())
-        addMovieRow(rowsAdapter, 0, getString(R.string.tagged_videos_row, tag), taggedMovies)
-        adapter = rowsAdapter
-        focusToRestore?.movieId?.let { movieId ->
-            val itemPosition = taggedMovies.indexOfFirst { it.id == movieId }
-                .takeIf { it >= 0 }
-                ?: 0
-            restoreGridFocus(0, itemPosition)
+    /** The grid under the tag row: the previewed tag's videos, or the default videos. */
+    private fun videoGridRow(movies: List<Movie>, tag: String?): YouTubeGridRow {
+        if (tag != null) {
+            return YouTubeGridRow(
+                HeaderItem(GRID_ROW_ID, getString(R.string.tagged_videos_row, tag)),
+                MovieList.videosForTag(movies, tag),
+            )
         }
-    }
-
-    private fun restoreHomeFocus(movies: List<Movie>, focus: CatalogueFocus) {
-        val tags = MovieList.tagsFor(movies)
         val youtubeMovies = movies.filter(::isYouTubeVideo)
-        val otherMovies = movies.filterNot(::isYouTubeVideo)
+        return if (youtubeMovies.isNotEmpty()) {
+            YouTubeGridRow(HeaderItem(GRID_ROW_ID, getString(R.string.youtube_row)), youtubeMovies)
+        } else {
+            YouTubeGridRow(HeaderItem(GRID_ROW_ID, getString(R.string.all_videos_row)), movies)
+        }
+    }
+
+    /** Debounced so moving quickly across tags does not rebuild the grid for each one. */
+    private fun schedulePreviewForTag(tag: VideoTag) {
+        pendingPreviewTag = tag
+        mHandler.removeCallbacks(previewTagTask)
+        mHandler.postDelayed(previewTagTask, TAG_PREVIEW_DELAY_MS)
+    }
+
+    private fun previewVideosForTag(tag: VideoTag) {
+        if (!isAdded || tag.videoCount == 0) return
+        val newTag = if (tag.showsAll) null else tag.name
+        val rowsAdapter = homeRowsAdapter ?: return
+        if (newTag == previewTag) return
+        previewTag = newTag
+        rowsAdapter.replace(GRID_ROW_POSITION, videoGridRow(catalogueMovies, newTag))
+        // If the user already pressed Down into the grid, rebuilding it drops that focus.
+        if (selectedPosition == GRID_ROW_POSITION) restoreGridFocus(GRID_ROW_POSITION, 0)
+    }
+
+    private fun restoreHomeFocus(
+        movies: List<Movie>,
+        tags: List<VideoTag>,
+        otherMovies: List<Movie>,
+        focus: CatalogueFocus?,
+    ) {
+        val gridMovies = (homeRowsAdapter?.get(GRID_ROW_POSITION) as? YouTubeGridRow)
+            ?.let { YouTubeGrid(it.movies).rows.flatten() }
+            .orEmpty()
+        val hasOtherRow = homeRowsAdapter?.size() == GRID_ROW_POSITION + 3
         val position = when {
+            focus == null -> GRID_ROW_POSITION to 0
             focus.movieId != null -> {
-                val youtubeIndex = youtubeMovies.indexOfFirst { it.id == focus.movieId }
-                if (youtubeIndex >= 0) {
-                    1 to youtubeIndex
-                } else {
-                    val otherIndex = otherMovies.indexOfFirst { it.id == focus.movieId }
-                    if (otherIndex >= 0) {
-                        (if (youtubeMovies.isNotEmpty()) 2 else 1) to otherIndex
-                    } else {
-                        null
-                    }
+                val gridIndex = gridMovies.indexOfFirst { it.id == focus.movieId }
+                val otherIndex = otherMovies.indexOfFirst { it.id == focus.movieId }
+                when {
+                    gridIndex >= 0 -> GRID_ROW_POSITION to gridIndex
+                    hasOtherRow && otherIndex >= 0 -> GRID_ROW_POSITION + 1 to otherIndex
+                    else -> null
                 }
             }
             focus.videoTagName != null -> {
-                0 to tags.indexOfFirst { it.name == focus.videoTagName }.coerceAtLeast(0)
+                // Position 0 is the "All videos" card when tags exist.
+                val tagIndex = tags.indexOfFirst { it.name == focus.videoTagName }
+                0 to if (tagIndex >= 0) tagIndex + 1 else 0
             }
-            focus.settingsCard -> {
-                (1 + (if (youtubeMovies.isNotEmpty()) 1 else 0) +
-                    (if (otherMovies.isNotEmpty()) 1 else 0)) to 0
-            }
+            focus.settingsCard -> (homeRowsAdapter?.size()?.minus(1) ?: 0) to 0
             else -> null
         } ?: (0 to 0)
 
-        restoreGridFocus(position.first, position.second)
+        if (movies.isNotEmpty()) restoreGridFocus(position.first, position.second)
     }
 
     private fun restoreGridFocus(rowPosition: Int, itemPosition: Int) {
@@ -509,15 +511,6 @@ class MainFragment : BrowseSupportFragment() {
                 }
             })
         }
-    }
-
-    fun returnToHome(): Boolean {
-        if (selectedTag == null) return false
-
-        selectedTag = null
-        tagBackCallback?.isEnabled = false
-        showHomeRows(catalogueMovies)
-        return true
     }
 
     private fun addMovieRow(
@@ -561,15 +554,6 @@ class MainFragment : BrowseSupportFragment() {
     }
 
     private fun setupEventListeners() {
-        val backCallback = object : OnBackPressedCallback(false) {
-            override fun handleOnBackPressed() {
-                returnToHome()
-            }
-        }
-        tagBackCallback = backCallback
-        requireActivity().onBackPressedDispatcher
-            .addCallback(viewLifecycleOwner, backCallback)
-
         onItemViewClickedListener = ItemViewClickedListener()
         onItemViewSelectedListener = ItemViewSelectedListener()
     }
@@ -594,7 +578,11 @@ class MainFragment : BrowseSupportFragment() {
                 startActivity(intent)
             } else if (item is VideoTag) {
                 if (item.videoCount > 0) {
-                    showTagVideos(item.name)
+                    // The grid already previews this tag; OK jumps straight into it.
+                    mHandler.removeCallbacks(previewTagTask)
+                    pendingPreviewTag = null
+                    previewVideosForTag(item)
+                    restoreGridFocus(GRID_ROW_POSITION, 0)
                 } else {
                     Toast.makeText(context!!, R.string.no_video_tags_hint, Toast.LENGTH_SHORT).show()
                 }
@@ -618,6 +606,13 @@ class MainFragment : BrowseSupportFragment() {
             selectedMovieId = (item as? Movie)?.id
             selectedVideoTagName = (item as? VideoTag)?.name
             selectedSettingsCard = item is AppSettingsCard
+            if (item is VideoTag) {
+                schedulePreviewForTag(item)
+            } else if (pendingPreviewTag != null) {
+                // Left the tag row before the delay ran out: show that tag's videos now.
+                mHandler.removeCallbacks(previewTagTask)
+                previewTagTask.run()
+            }
             if (item is Movie) {
                 val selectedTitle = item.title?.takeIf(String::isNotBlank)
                 selectedVideoTitleView?.apply {
@@ -672,6 +667,11 @@ class MainFragment : BrowseSupportFragment() {
         private val TAG = "MainFragment"
         private const val CATALOGUE_REFRESH_REQUEST = 4101
         private const val MIN_HOME_MAINTENANCE_DELAY_MS = 1_000L
+        private const val TAG_PREVIEW_DELAY_MS = 250L
+        private const val GRID_ROW_POSITION = 1
+        private const val TAG_ROW_ID = 0L
+        private const val GRID_ROW_ID = 1L
+        private const val OTHER_ROW_ID = 2L
 
         private val BACKGROUND_UPDATE_DELAY = 300
     }

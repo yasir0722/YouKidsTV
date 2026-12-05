@@ -5,6 +5,8 @@
     <string name="related_movies">Related Videos</string>
     <string name="videos_row">Filter by tag</string>
     <string name="youtube_row">Watch on YouTube</string>
+    <string name="all_videos_tag">All videos</string>
+    <string name="all_videos_row">All videos</string>
     <string name="tagged_videos_row">Videos: %1$s</string>
     <string name="no_video_tags">No tags yet</string>
     <string name="no_video_tags_hint">Assign tags in Afterlight, then refresh the catalogue</string>
