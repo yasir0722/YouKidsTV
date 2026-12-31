@@ -33,7 +33,7 @@ object MovieList {
             movieTags(movie).any { it.equals(tag.trim(), ignoreCase = true) }
         }
 
-    private fun movieTags(movie: Movie): List<String> =
+    internal fun movieTags(movie: Movie): List<String> =
         movie.tag
             ?.split(',', '|', '\n')
             ?.map { it.trim() }

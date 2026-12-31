@@ -16,7 +16,10 @@ import kotlin.properties.Delegates
  * A CardPresenter is used to generate Views and bind Objects to them on demand.
  * It contains an ImageCardView.
  */
-class CardPresenter : Presenter() {
+class CardPresenter(
+    private val isFavourite: (Movie) -> Boolean = { false },
+    private val onLongPress: ((Movie) -> Unit)? = null,
+) : Presenter() {
     private var mDefaultCardImage: Drawable? = null
     private var sSelectedBackgroundColor: Int by Delegates.notNull()
     private var sDefaultBackgroundColor: Int by Delegates.notNull()
@@ -47,7 +50,17 @@ class CardPresenter : Presenter() {
         val cardView = viewHolder.view as ImageCardView
 
         Log.d(TAG, "onBindViewHolder")
-        cardView.titleText = movie.title
+        cardView.titleText = if (isFavourite(movie)) {
+            cardView.context.getString(R.string.favourite_title, movie.title.orEmpty())
+        } else {
+            movie.title
+        }
+        onLongPress?.let { longPress ->
+            cardView.setOnLongClickListener {
+                longPress(movie)
+                true
+            }
+        }
         cardView.contentText = when {
             movie.provider.equals("youtube", ignoreCase = true) ->
                 viewHolder.view.context.getString(R.string.video_source_youtube)

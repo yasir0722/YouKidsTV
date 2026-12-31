@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.leanback.app.VideoSupportFragment
 import androidx.leanback.app.VideoSupportFragmentGlueHost
 import androidx.leanback.media.MediaPlayerAdapter
@@ -21,6 +22,14 @@ class PlaybackVideoFragment : VideoSupportFragment() {
 
     private lateinit var mTransportControlGlue: PlaybackTransportControlGlue<MediaPlayerAdapter>
     private val playbackPreferences by lazy { PlaybackPreferences(requireContext()) }
+    private var watchProgress: WatchProgressTracker? = null
+    private val progressHandler = Handler(Looper.getMainLooper())
+    private val recordProgressTask = object : Runnable {
+        override fun run() {
+            recordProgress()
+            progressHandler.postDelayed(this, PROGRESS_INTERVAL_MS)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,6 +49,13 @@ class PlaybackVideoFragment : VideoSupportFragment() {
             return
         }
 
+        val watchHistoryStore = WatchHistoryStore(requireContext())
+        val resumeFromMs = watchHistoryStore.load().resumePositionMs(movie.id)
+        watchProgress = WatchProgressTracker(movie.id, resumeFromMs) { change ->
+            watchHistoryStore.update(change)
+        }
+        var resumed = false
+
         val title = movie.title
         val description = movie.description
 
@@ -57,10 +73,13 @@ class PlaybackVideoFragment : VideoSupportFragment() {
                     playerAdapter.mediaPlayer.playbackParams =
                         PlaybackParams().setSpeed(playbackPreferences.playbackSpeed)
                     selectPreferredTracks(playerAdapter.mediaPlayer)
+                    if (resumeFromMs > 0L && !resumed) playerAdapter.seekTo(resumeFromMs)
+                    resumed = true
                 }
             }
 
             override fun onPlayCompleted(glue: PlaybackGlue) {
+                watchProgress?.onEnded()
                 (activity as? PlaybackActivity)?.showVideoSuggestions()
             }
         })
@@ -90,9 +109,27 @@ class PlaybackVideoFragment : VideoSupportFragment() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        progressHandler.postDelayed(recordProgressTask, PROGRESS_INTERVAL_MS)
+    }
+
     override fun onPause() {
         super.onPause()
+        progressHandler.removeCallbacks(recordProgressTask)
+        recordProgress()
+        watchProgress?.flush()
         pausePlayback()
+    }
+
+    private fun recordProgress() {
+        if (!::mTransportControlGlue.isInitialized || !mTransportControlGlue.isPlaying) return
+        val adapter = mTransportControlGlue.playerAdapter
+        watchProgress?.onProgress(
+            adapter.currentPosition,
+            adapter.duration,
+            SystemClock.elapsedRealtime(),
+        )
     }
 
     fun pausePlayback(): Boolean {
@@ -152,5 +189,6 @@ class PlaybackVideoFragment : VideoSupportFragment() {
 
     companion object {
         private const val TAG = "PlaybackVideoFragment"
+        private const val PROGRESS_INTERVAL_MS = 1_000L
     }
 }

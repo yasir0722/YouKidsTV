@@ -91,12 +91,22 @@ internal fun firstPlayableSuggestion(
         }
     }
 
+/** Every other video in random order, with those sharing the current video's category first. */
 internal fun shuffledVideoSuggestions(
     currentMovie: Movie?,
     movies: List<Movie>,
     random: Random = Random.Default,
 ): List<Movie> =
-    movies.filterNot { it.id == currentMovie?.id }.shuffled(random)
+    movies.filterNot { it.id == currentMovie?.id }
+        .shuffled(random)
+        .sortedByDescending { it.sharesCategoryWith(currentMovie) }
+
+private fun Movie.sharesCategoryWith(other: Movie?): Boolean {
+    val otherTags = other?.let(MovieList::movieTags).orEmpty()
+    return MovieList.movieTags(this).any { tag ->
+        otherTags.any { it.equals(tag, ignoreCase = true) }
+    }
+}
 
 private const val YOUTUBE_PROVIDER = "youtube"
 private const val TELEGRAM_SOURCE = "telegram"

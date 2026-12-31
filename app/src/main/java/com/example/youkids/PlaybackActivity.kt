@@ -30,6 +30,8 @@ import com.bumptech.glide.Glide
 class PlaybackActivity : FragmentActivity() {
     private val controlsHandler = Handler(Looper.getMainLooper())
     private val playbackPreferences by lazy { PlaybackPreferences(applicationContext) }
+    private val watchHistoryStore by lazy { WatchHistoryStore(applicationContext) }
+    private var youtubeWatchProgress: WatchProgressTracker? = null
     private val youtubeSeekBurst = YouTubeSeekBurst()
     private val autoplayCountdown = PlaybackAutoplayCountdown()
     private var youtubeWebView: WebView? = null
@@ -234,6 +236,7 @@ class PlaybackActivity : FragmentActivity() {
         controlsHandler.removeCallbacks(updatePlayerStatusTask)
         controlsHandler.removeCallbacks(hideControlsTask)
         pauseScreenTimer()
+        youtubeWatchProgress?.flush()
         youtubeWebView?.onPause()
         super.onPause()
     }
@@ -332,7 +335,21 @@ class PlaybackActivity : FragmentActivity() {
         youtubeTime = findViewById(R.id.youtube_time)
         youtubeStatus = findViewById(R.id.youtube_status)
         youtubeSpeed = findViewById(R.id.youtube_speed)
-        findViewById<TextView>(R.id.youtube_title).text = movie.title.orEmpty()
+        updateYoutubeTitle(movie)
+        val resumeFromMs = watchHistoryStore.load().resumePositionMs(movie.id)
+        youtubeWatchProgress = WatchProgressTracker(movie.id, resumeFromMs) { change ->
+            watchHistoryStore.update(change)
+        }
+        if (resumeFromMs > 0L) {
+            Toast.makeText(
+                this,
+                getString(
+                    R.string.playback_resumed,
+                    formatPlaybackTime(resumeFromMs.toDouble() / MILLIS_PER_SECOND),
+                ),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
         updateYoutubeSpeedLabel(playbackPreferences.playbackSpeed)
 
         webView.isFocusable = true
@@ -350,7 +367,7 @@ class PlaybackActivity : FragmentActivity() {
         webView.requestFocus(View.FOCUS_DOWN)
         webView.loadDataWithBaseURL(
             "https://www.youtube-nocookie.com",
-            youtubePlayerHtml(videoId),
+            youtubePlayerHtml(videoId, resumeFromMs / MILLIS_PER_SECOND),
             "text/html",
             "UTF-8",
             null
@@ -467,7 +484,17 @@ class PlaybackActivity : FragmentActivity() {
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_CENTER,
                 KeyEvent.KEYCODE_ENTER,
-                KeyEvent.KEYCODE_NUMPAD_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    when (event.repeatCount) {
+                        0 -> toggleYoutubePlayback()
+                        1 -> {
+                            // Holding OK marks a favourite, so undo the play/pause it began with.
+                            toggleYoutubePlayback()
+                            toggleCurrentFavourite()
+                        }
+                    }
+                    return true
+                }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                     if (event.repeatCount == 0) toggleYoutubePlayback()
                     return true
@@ -549,6 +576,27 @@ class PlaybackActivity : FragmentActivity() {
             """.trimIndent(),
             null
         )
+    }
+
+    private fun toggleCurrentFavourite() {
+        val movie = currentMovie ?: return
+        val isFavourite = watchHistoryStore.toggleFavourite(movie.id)
+        updateYoutubeTitle(movie)
+        Toast.makeText(
+            this,
+            if (isFavourite) R.string.favourite_added else R.string.favourite_removed,
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    private fun updateYoutubeTitle(movie: Movie) {
+        val title = movie.title.orEmpty()
+        findViewById<TextView>(R.id.youtube_title).text =
+            if (watchHistoryStore.load().isFavourite(movie.id)) {
+                getString(R.string.favourite_title, title)
+            } else {
+                title
+            }
     }
 
     private fun playYoutube() {
@@ -662,10 +710,18 @@ class PlaybackActivity : FragmentActivity() {
                 .toInt()
                 .coerceIn(0, PROGRESS_MAX)
             commitPendingYoutubeSeekIfReady()
+            if (state == PLAYER_STATE_PLAYING || state == PLAYER_STATE_PAUSED) {
+                youtubeWatchProgress?.onProgress(
+                    (youtubeCurrentTimeSeconds * MILLIS_PER_SECOND).toLong(),
+                    (duration * MILLIS_PER_SECOND).toLong(),
+                    SystemClock.elapsedRealtime(),
+                )
+            }
         }
 
         if (previousState != state) {
             if (state == PLAYER_STATE_ENDED) {
+                youtubeWatchProgress?.onEnded()
                 showVideoSuggestions()
             } else if (youtubeIsPlaying) {
                 scheduleControlsHide()
@@ -1013,7 +1069,7 @@ class PlaybackActivity : FragmentActivity() {
         }
     }
 
-    private fun youtubePlayerHtml(videoId: String): String {
+    private fun youtubePlayerHtml(videoId: String, startSeconds: Long): String {
         val subtitleLanguage = playbackPreferences.subtitleLanguage
         val subtitlesEnabled = subtitleLanguage != PlaybackPreferences.LANGUAGE_OFF
         val quality = playbackPreferences.videoQuality
@@ -1046,7 +1102,7 @@ class PlaybackActivity : FragmentActivity() {
           <body>
             <iframe
               id="youtube-player"
-              src="https://www.youtube-nocookie.com/embed/$videoId?autoplay=0&amp;controls=1&amp;disablekb=0&amp;rel=0&amp;playsinline=1&amp;enablejsapi=1&amp;hl=ms&amp;cc_lang_pref=$subtitleLanguage&amp;cc_load_policy=${if (subtitlesEnabled) 1 else 0}&amp;vq=$quality&amp;origin=https%3A%2F%2Fwww.youtube-nocookie.com"
+              src="https://www.youtube-nocookie.com/embed/$videoId?autoplay=0&amp;start=$startSeconds&amp;controls=1&amp;disablekb=0&amp;rel=0&amp;playsinline=1&amp;enablejsapi=1&amp;hl=ms&amp;cc_lang_pref=$subtitleLanguage&amp;cc_load_policy=${if (subtitlesEnabled) 1 else 0}&amp;vq=$quality&amp;origin=https%3A%2F%2Fwww.youtube-nocookie.com"
               title="YouTube video player"
               allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
               allowfullscreen

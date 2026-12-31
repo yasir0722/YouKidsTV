@@ -15,6 +15,7 @@ import androidx.leanback.app.BackgroundManager
 import androidx.leanback.app.BrowseSupportFragment
 import androidx.leanback.widget.ArrayObjectAdapter
 import androidx.leanback.widget.ClassPresenterSelector
+import androidx.leanback.widget.DiffCallback
 import androidx.leanback.widget.HeaderItem
 import androidx.leanback.widget.HorizontalGridView
 import androidx.leanback.widget.ListRow
@@ -45,7 +46,7 @@ class MainFragment : BrowseSupportFragment() {
     private data class CatalogueFocus(
         val movieId: Long?,
         val videoTagName: String?,
-        val settingsCard: Boolean,
+        val rowId: Long?,
     )
 
 
@@ -70,7 +71,9 @@ class MainFragment : BrowseSupportFragment() {
     }
     private var selectedMovieId: Long? = null
     private var selectedVideoTagName: String? = null
-    private var selectedSettingsCard = false
+    private var selectedRowId: Long? = null
+    private val watchHistoryStore by lazy { WatchHistoryStore(requireContext()) }
+    private var watchHistory = WatchHistory()
     private var pendingCatalogueMovies: List<Movie>? = null
     private var pendingCatalogueFetch = false
     private var pendingUpdateRelease: AppReleaseInfo? = null
@@ -117,6 +120,8 @@ class MainFragment : BrowseSupportFragment() {
             pendingCatalogueFetch = false
             loadRows(preserveFocus = true)
         }
+        // Playback may have changed the history or favourites.
+        updatePersonalRows()
         pendingUpdateRelease?.let { release ->
             pendingUpdateRelease = null
             showUpdatePrompt(release)
@@ -206,7 +211,7 @@ class MainFragment : BrowseSupportFragment() {
         CatalogueFocus(
             movieId = selectedMovieId,
             videoTagName = selectedVideoTagName,
-            settingsCard = selectedSettingsCard,
+            rowId = selectedRowId,
         )
 
     private fun hasCatalogueChanged(previous: List<Movie>, latest: List<Movie>): Boolean =
@@ -400,7 +405,13 @@ class MainFragment : BrowseSupportFragment() {
     ) {
         val presenterSelector = ClassPresenterSelector().apply {
             addClassPresenter(ListRow::class.java, ListRowPresenter())
-            addClassPresenter(YouTubeGridRow::class.java, YouTubeGridRowPresenter())
+            addClassPresenter(
+                YouTubeGridRow::class.java,
+                YouTubeGridRowPresenter(
+                    isFavourite = { watchHistory.isFavourite(it.id) },
+                    onLongPress = ::toggleFavourite,
+                ),
+            )
         }
         val rowsAdapter = ArrayObjectAdapter(presenterSelector)
         val tags = MovieList.tagsFor(movies)
@@ -427,8 +438,9 @@ class MainFragment : BrowseSupportFragment() {
         }
         addAppSettingsRow(rowsAdapter)
         homeRowsAdapter = rowsAdapter
+        updatePersonalRows()
         adapter = rowsAdapter
-        restoreHomeFocus(movies, tags, otherMovies, focusToRestore)
+        restoreHomeFocus(focusToRestore)
     }
 
     /** The grid under the tag row: the previewed tag's videos, or the default videos. */
@@ -460,42 +472,116 @@ class MainFragment : BrowseSupportFragment() {
         val rowsAdapter = homeRowsAdapter ?: return
         if (newTag == previewTag) return
         previewTag = newTag
-        rowsAdapter.replace(GRID_ROW_POSITION, videoGridRow(catalogueMovies, newTag))
+        val gridPosition = gridRowPosition()
+        rowsAdapter.replace(gridPosition, videoGridRow(catalogueMovies, newTag))
         // If the user already pressed Down into the grid, rebuilding it drops that focus.
-        if (selectedPosition == GRID_ROW_POSITION) restoreGridFocus(GRID_ROW_POSITION, 0)
+        if (selectedPosition == gridPosition) restoreGridFocus(gridPosition, 0)
     }
 
-    private fun restoreHomeFocus(
-        movies: List<Movie>,
-        tags: List<VideoTag>,
-        otherMovies: List<Movie>,
-        focus: CatalogueFocus?,
-    ) {
-        val gridMovies = (homeRowsAdapter?.get(GRID_ROW_POSITION) as? YouTubeGridRow)
-            ?.let { YouTubeGrid(it.movies).rows.flatten() }
-            .orEmpty()
-        val hasOtherRow = homeRowsAdapter?.size() == GRID_ROW_POSITION + 3
-        val position = when {
-            focus == null -> GRID_ROW_POSITION to 0
-            focus.movieId != null -> {
-                val gridIndex = gridMovies.indexOfFirst { it.id == focus.movieId }
-                val otherIndex = otherMovies.indexOfFirst { it.id == focus.movieId }
-                when {
-                    gridIndex >= 0 -> GRID_ROW_POSITION to gridIndex
-                    hasOtherRow && otherIndex >= 0 -> GRID_ROW_POSITION + 1 to otherIndex
-                    else -> null
+    /** Adds, updates or removes the rows about this TV's own viewing, above the tag row. */
+    private fun updatePersonalRows() {
+        val rowsAdapter = homeRowsAdapter ?: return
+        val previousFavourites = watchHistory.favourites(catalogueMovies)
+        watchHistory = watchHistoryStore.load()
+        val favourites = watchHistory.favourites(catalogueMovies)
+
+        var position = 0
+        listOf(
+            Triple(
+                CONTINUE_ROW_ID,
+                R.string.continue_watching_row,
+                watchHistory.continueWatching(catalogueMovies),
+            ),
+            Triple(FAVOURITES_ROW_ID, R.string.favourites_row, favourites),
+            Triple(
+                WATCH_AGAIN_ROW_ID,
+                R.string.watch_again_row,
+                watchHistory.watchAgain(catalogueMovies),
+            ),
+        ).forEach { (rowId, title, movies) ->
+            val current = (rowsAdapter.get(position) as? ListRow)?.takeIf { it.id == rowId }
+            when {
+                movies.isEmpty() -> if (current != null) rowsAdapter.removeItems(position, 1)
+                current != null -> {
+                    (current.adapter as ArrayObjectAdapter).setItems(movies, MOVIE_DIFF)
+                    position++
+                }
+                else -> {
+                    val rowAdapter = ArrayObjectAdapter(personalCardPresenter())
+                    movies.forEach(rowAdapter::add)
+                    rowsAdapter.add(
+                        position,
+                        ListRow(HeaderItem(rowId, getString(title)), rowAdapter),
+                    )
+                    position++
                 }
             }
-            focus.videoTagName != null -> {
-                // Position 0 is the "All videos" card when tags exist.
-                val tagIndex = tags.indexOfFirst { it.name == focus.videoTagName }
-                0 to if (tagIndex >= 0) tagIndex + 1 else 0
-            }
-            focus.settingsCard -> (homeRowsAdapter?.size()?.minus(1) ?: 0) to 0
-            else -> null
-        } ?: (0 to 0)
+        }
 
-        if (movies.isNotEmpty()) restoreGridFocus(position.first, position.second)
+        if (favourites.toSet() != previousFavourites.toSet()) refreshGridCards()
+    }
+
+    /** Redraws the hearts on the grid's cards. */
+    private fun refreshGridCards() {
+        val gridView = rowsSupportFragment?.getRowViewHolder(gridRowPosition())?.view
+        (gridView as? HorizontalGridView)?.adapter?.let { it.notifyItemRangeChanged(0, it.itemCount) }
+    }
+
+    private fun toggleFavourite(movie: Movie) {
+        val isFavourite = watchHistoryStore.toggleFavourite(movie.id)
+        Toast.makeText(
+            requireContext(),
+            if (isFavourite) R.string.favourite_added else R.string.favourite_removed,
+            Toast.LENGTH_SHORT,
+        ).show()
+        updatePersonalRows()
+    }
+
+    private fun movieCardPresenter() = CardPresenter(
+        isFavourite = { watchHistory.isFavourite(it.id) },
+        onLongPress = ::toggleFavourite,
+    )
+
+    private fun personalCardPresenter() = YouTubeGridCardPresenter(
+        isFavourite = { watchHistory.isFavourite(it.id) },
+        onLongPress = ::toggleFavourite,
+        badge = { movie ->
+            watchHistory.entry(movie.id)?.takeIf(WatchEntry::canResume)?.let {
+                getString(R.string.minutes_left, it.remainingMs / MILLIS_PER_MINUTE)
+            }
+        },
+    )
+
+    private fun gridRowPosition(): Int {
+        val rowsAdapter = homeRowsAdapter ?: return 0
+        return (0 until rowsAdapter.size())
+            .firstOrNull { rowsAdapter.get(it) is YouTubeGridRow }
+            ?: 0
+    }
+
+    private fun restoreHomeFocus(focus: CatalogueFocus?) {
+        val rowsAdapter = homeRowsAdapter ?: return
+        val rows = (0 until rowsAdapter.size()).map { rowsAdapter.get(it) as Row }
+        val rowPosition = rows.indexOfFirst { it.id == focus?.rowId }
+        if (rowPosition < 0) {
+            // Start on this TV's own rows when it has any, otherwise on the video grid.
+            restoreGridFocus(if (rows.first().id == TAG_ROW_ID) gridRowPosition() else 0, 0)
+            return
+        }
+
+        val items: List<Any?> = when (val row = rows[rowPosition]) {
+            is YouTubeGridRow -> YouTubeGrid(row.movies).rows.flatten()
+            is ListRow -> (0 until row.adapter.size()).map(row.adapter::get)
+            else -> emptyList()
+        }
+        val itemPosition = items.indexOfFirst { item ->
+            when (item) {
+                is Movie -> item.id == focus?.movieId
+                is VideoTag -> item.name == focus?.videoTagName
+                else -> false
+            }
+        }
+        restoreGridFocus(rowPosition, itemPosition.coerceAtLeast(0))
     }
 
     private fun restoreGridFocus(rowPosition: Int, itemPosition: Int) {
@@ -519,7 +605,7 @@ class MainFragment : BrowseSupportFragment() {
         title: String,
         movies: List<Movie>
     ) {
-        val rowAdapter = ArrayObjectAdapter(CardPresenter())
+        val rowAdapter = ArrayObjectAdapter(movieCardPresenter())
         movies.forEach(rowAdapter::add)
         rowsAdapter.add(ListRow(HeaderItem(rowId, title), rowAdapter))
     }
@@ -582,7 +668,7 @@ class MainFragment : BrowseSupportFragment() {
                     mHandler.removeCallbacks(previewTagTask)
                     pendingPreviewTag = null
                     previewVideosForTag(item)
-                    restoreGridFocus(GRID_ROW_POSITION, 0)
+                    restoreGridFocus(gridRowPosition(), 0)
                 } else {
                     Toast.makeText(context!!, R.string.no_video_tags_hint, Toast.LENGTH_SHORT).show()
                 }
@@ -605,7 +691,7 @@ class MainFragment : BrowseSupportFragment() {
             hideSearchAffordance()
             selectedMovieId = (item as? Movie)?.id
             selectedVideoTagName = (item as? VideoTag)?.name
-            selectedSettingsCard = item is AppSettingsCard
+            selectedRowId = row.id
             if (item is VideoTag) {
                 schedulePreviewForTag(item)
             } else if (pendingPreviewTag != null) {
@@ -613,7 +699,8 @@ class MainFragment : BrowseSupportFragment() {
                 mHandler.removeCallbacks(previewTagTask)
                 previewTagTask.run()
             }
-            if (item is Movie) {
+            // The small cards show their own title, and a backdrop would hide the row names.
+            if (item is Movie && row.id == OTHER_ROW_ID) {
                 val selectedTitle = item.title?.takeIf(String::isNotBlank)
                 selectedVideoTitleView?.apply {
                     text = selectedTitle.orEmpty()
@@ -668,10 +755,21 @@ class MainFragment : BrowseSupportFragment() {
         private const val CATALOGUE_REFRESH_REQUEST = 4101
         private const val MIN_HOME_MAINTENANCE_DELAY_MS = 1_000L
         private const val TAG_PREVIEW_DELAY_MS = 250L
-        private const val GRID_ROW_POSITION = 1
         private const val TAG_ROW_ID = 0L
         private const val GRID_ROW_ID = 1L
         private const val OTHER_ROW_ID = 2L
+        private const val CONTINUE_ROW_ID = 4L
+        private const val FAVOURITES_ROW_ID = 5L
+        private const val WATCH_AGAIN_ROW_ID = 6L
+        private const val MILLIS_PER_MINUTE = 60_000L
+
+        /** Always redraws kept cards, since their heart or remaining time may have changed. */
+        private val MOVIE_DIFF = object : DiffCallback<Movie>() {
+            override fun areItemsTheSame(oldItem: Movie, newItem: Movie) =
+                oldItem.id == newItem.id
+
+            override fun areContentsTheSame(oldItem: Movie, newItem: Movie) = false
+        }
 
         private val BACKGROUND_UPDATE_DELAY = 300
     }

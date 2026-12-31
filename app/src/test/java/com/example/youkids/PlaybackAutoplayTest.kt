@@ -80,4 +80,25 @@ class PlaybackAutoplayTest {
         assertEquals(expectedVideos.toSet(), suggestions.toSet())
         assertFalse(suggestions == expectedVideos)
     }
+
+    @Test
+    fun suggestionsStartWithTheSameCategory() {
+        val current = Movie(id = 1L, tag = "Pasti, Song")
+        val catalogue = (1L..12L).map { id ->
+            Movie(
+                id = id,
+                tag = when {
+                    id <= 3L -> "pasti"
+                    id == 4L -> "Song"
+                    id <= 8L -> "Movie"
+                    else -> null
+                },
+            )
+        }
+
+        val suggestions = shuffledVideoSuggestions(current, catalogue, Random(1))
+
+        assertEquals(setOf(2L, 3L, 4L), suggestions.take(3).map(Movie::id).toSet())
+        assertEquals(11, suggestions.size)
+    }
 }

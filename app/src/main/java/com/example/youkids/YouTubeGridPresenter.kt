@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -38,7 +39,10 @@ data class YouTubeGrid(val movies: List<Movie>) {
     }
 }
 
-class YouTubeGridRowPresenter : RowPresenter() {
+class YouTubeGridRowPresenter(
+    private val isFavourite: (Movie) -> Boolean,
+    private val onLongPress: (Movie) -> Unit,
+) : RowPresenter() {
     override fun createRowViewHolder(parent: ViewGroup): ViewHolder =
         ViewHolder(
             HorizontalGridView(parent.context).apply {
@@ -66,7 +70,7 @@ class YouTubeGridRowPresenter : RowPresenter() {
         super.onBindRowViewHolder(viewHolder, item)
         val gridView = viewHolder.view as HorizontalGridView
         val row = item as YouTubeGridRow
-        val objectAdapter = ArrayObjectAdapter(YouTubeGridCardPresenter()).apply {
+        val objectAdapter = ArrayObjectAdapter(YouTubeGridCardPresenter(isFavourite, onLongPress)).apply {
             YouTubeGrid(row.movies).rows.flatten().forEach(::add)
         }
         gridView.adapter = ItemBridgeAdapter(objectAdapter)
@@ -87,7 +91,13 @@ class YouTubeGridRowPresenter : RowPresenter() {
     }
 }
 
-private class YouTubeGridCardPresenter : Presenter() {
+/** A video thumbnail with its title; also used by the rows about this TV's own viewing. */
+internal class YouTubeGridCardPresenter(
+    private val isFavourite: (Movie) -> Boolean,
+    private val onLongPress: (Movie) -> Unit,
+    /** Short text shown over the thumbnail, when there is any. */
+    private val badge: (Movie) -> String? = { null },
+) : Presenter() {
     override fun onCreateViewHolder(parent: ViewGroup): ViewHolder {
         val context = parent.context
         val card = FrameLayout(context).apply {
@@ -129,12 +139,31 @@ private class YouTubeGridCardPresenter : Presenter() {
                 topMargin = IMAGE_HEIGHT.dp(context)
             },
         )
+        card.addView(
+            TextView(context).apply {
+                setTextColor(Color.WHITE)
+                textSize = 11f
+                setPadding(6.dp(context), 2.dp(context), 6.dp(context), 2.dp(context))
+                setBackgroundColor(
+                    ContextCompat.getColor(context, R.color.playback_controls_background),
+                )
+            },
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END,
+            ),
+        )
         card.setOnClickListener {
             val movie = card.tag as? Movie ?: return@setOnClickListener
             context.startActivity(
                 Intent(context, PlaybackActivity::class.java)
                     .putExtra(DetailsActivity.MOVIE, movie),
             )
+        }
+        card.setOnLongClickListener {
+            (card.tag as? Movie)?.let(onLongPress)
+            true
         }
         return ViewHolder(card)
     }
@@ -143,8 +172,16 @@ private class YouTubeGridCardPresenter : Presenter() {
         val movie = item as Movie
         val card = viewHolder.view as FrameLayout
         card.tag = movie
-        (card.getChildAt(1) as TextView).text = movie.title.orEmpty().ifBlank {
-            card.context.getString(R.string.movie)
+        val title = movie.title.orEmpty().ifBlank { card.context.getString(R.string.movie) }
+        (card.getChildAt(1) as TextView).text = if (isFavourite(movie)) {
+            card.context.getString(R.string.favourite_title, title)
+        } else {
+            title
+        }
+        val badgeText = badge(movie)
+        (card.getChildAt(2) as TextView).apply {
+            text = badgeText
+            visibility = if (badgeText == null) View.GONE else View.VISIBLE
         }
         Glide.with(card.context)
             .load(movie.cardImageUrl)
