@@ -632,6 +632,11 @@ class MainFragment : BrowseSupportFragment() {
 
     private fun showLoadError(message: String) {
         val fragmentManager = activity?.supportFragmentManager ?: return
+        if (fragmentManager.isStateSaved) {
+            // Another screen covers home, so nothing can be shown; load again on return.
+            pendingCatalogueFetch = true
+            return
+        }
         val errorFragment = ErrorFragment()
         fragmentManager.beginTransaction()
             .add(R.id.main_browse_fragment, errorFragment)
