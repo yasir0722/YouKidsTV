@@ -76,7 +76,8 @@ Check that:
 
 - the home screen loads the catalogue (take a screenshot with
   `$ADB exec-out screencap -p > shot.png`), and
-- `$ADB logcat -d -b crash | grep FATAL` prints nothing.
+- `$ADB logcat -d -b crash | grep FATAL` prints nothing. If it prints
+  anything, don't publish: find the cause, fix it, and repeat from step 2.
 
 Note: because the local build is newer than the server, no "update available"
 dialog appears. Don't press Back to dismiss one, or you leave the app.
@@ -97,11 +98,14 @@ Use the built-in browser.
    `/login`, ask the user to sign in in the browser pane (never type the
    password), then reload settings.
 2. In the **YouKids APK** form, set **Version code** and **Version name** to
-   the new values. Click the field, select all (Cmd+A) and type. Setting the
-   value programmatically does not stick: the page re-renders and resets it.
-3. **APK file:** the built-in browser cannot pick local files, so the user
-   must do it. Reveal `app/build/outputs/apk/release/app-release.apk` in
-   Finder and ask the user to click **Choose File** and pick it.
+   the new values with real key presses: click the field, press End, press
+   Backspace until it is empty, then type. Cmd+A does not select the old text
+   (the new text is added to it), and setting the value programmatically does
+   not stick because the page resets it.
+3. **APK file:** attach `app/build/outputs/apk/release/app-release.apk` with the
+   browser's `file_upload` tool (absolute path; find the input with
+   `type="file"`). If that tool is missing or fails, reveal the APK in Finder
+   and ask the user to click **Choose File** and pick it.
 4. Verify before publishing (run in the page):
 
    ```js
@@ -112,8 +116,8 @@ Use the built-in browser.
    ```
 
    Expect `app-release.apk`, the exact byte size of the built APK, and the
-   new version code and name. If any value is wrong, retype it or ask the user
-   to choose the file again.
+   new version code and name. If any value is wrong, retype it or attach the
+   file again.
 5. Click **Publish APK**, wait for "Publishing..." to finish, and confirm the
    section now lists `YouKids <versionName>`.
 
